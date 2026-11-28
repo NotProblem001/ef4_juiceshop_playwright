@@ -65,6 +65,7 @@ jobs:
         uses: zaproxy/action-baseline@v0.12.0
         with:
           target: "http://localhost:3000"
+          allow_issue_writing: false   # no intentar crear un issue (evita el error de permisos)
 
   # GATE 3 - Prueba de carga con k6 (informativo)
   k6:
