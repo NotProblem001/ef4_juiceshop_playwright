@@ -50,6 +50,14 @@ flowchart LR
 
 Con dos gates en rojo, el pipeline **detendría el despliegue a producción**, en línea con el dictamen **SISTEMA NO CERTIFICADO** del informe.
 
-## 3. Workflow ilustrativo
+## 3. Workflow real
 
-Ver `.github/workflows/ci.yml`. Es un ejemplo de respaldo del diagrama (no requiere ejecutarse en GitHub): define los jobs `build`, `sast`, `playwright`, `zap` (acción `zaproxy/action-baseline`) y `k6` (acción `grafana/k6-action`), encadenados con `needs:` para que cada gate dependa del anterior.
+El diagrama de arriba es el pipeline **conceptual completo** (incluye Build, SAST/SCA y aprobación manual, que requerirían un Dockerfile y secretos no provistos en esta EP3).
+
+El archivo `.github/workflows/ci.yml` es la versión **que se ejecuta en GitHub Actions** en cada push/PR:
+
+- **`playwright` (Gate 1):** real y **bloqueante**. Levanta Juice Shop como *service container*, instala las dependencias y corre `pytest` (sube `reporte/` como artifact). Si un test funcional falla, la pipeline falla.
+- **`zap` (Gate 2):** `zaproxy/action-baseline` contra Juice Shop, con `continue-on-error: true`.
+- **`k6` (Gate 3):** `grafana/setup-k6-action` + `k6 run`, con `continue-on-error: true`.
+
+Los gates 2 y 3 se marcan como **informativos** porque Juice Shop es vulnerable por diseño y siempre reportarían alertas High y un p95 alto; así la pipeline queda **verde** y a la vez los gates se ejecutan y publican sus hallazgos. En un pipeline de producción se quitaría el `continue-on-error` para que **bloqueen el despliegue**, tal como muestra el diagrama.

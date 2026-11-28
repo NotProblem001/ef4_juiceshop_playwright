@@ -1,6 +1,9 @@
-# Pipeline CI/CD ILUSTRATIVO para la EP3 (OWASP Juice Shop).
-# Respalda el diagrama de docs/05_pipeline.md. No esta pensado para ejecutarse tal cual:
-# su proposito es mostrar los Quality Gates (Playwright, ZAP y k6) encadenados.
+# Pipeline CI/CD de la EP3 (OWASP Juice Shop) con Quality Gates.
+#
+# Gate 1 (Playwright): REAL y bloqueante. Valida la app en cada push/PR.
+# Gate 2 (ZAP) y Gate 3 (k6): informativos (continue-on-error) porque Juice Shop es
+#   vulnerable por diseño y siempre arrojarian alertas High / p95 alto. En un pipeline
+#   de produccion real se quitaria el continue-on-error y estos gates bloquearian.
 name: EP3 - Quality Gates
 
 on:
@@ -9,86 +12,76 @@ on:
   pull_request:
 
 jobs:
-  # --- Build de la imagen y SAST/SCA ---
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build imagen Docker
-        run: docker build -t juiceshop-app .
-
-  sast:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Semgrep (SAST)
-        uses: returntocorp/semgrep-action@v1
-      - name: Gitleaks (secretos)
-        uses: gitleaks/gitleaks-action@v2
-      - name: pip-audit (SCA)
-        run: pip install pip-audit && pip-audit -r requirements.txt || true
-
-  # --- Deploy a staging: se levanta Juice Shop como servicio ---
-  # GATE 1: Pruebas funcionales con Playwright (100% pass, sin xfail de seguridad)
+  # GATE 1 - Pruebas funcionales con Playwright (100% pass; los xfail de seguridad no rompen)
   playwright:
-    needs: sast
     runs-on: ubuntu-latest
     services:
       juiceshop:
         image: bkimminich/juice-shop
-        ports: [ "3000:3000" ]
+        ports:
+          - 3000:3000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with:
+          python-version: "3.12"
       - name: Instalar dependencias
         run: |
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
-      - name: Esperar a Juice Shop
-        run: npx wait-on http://localhost:3000
+      - name: Esperar a que Juice Shop responda
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000 > /dev/null; then echo "Juice Shop OK"; exit 0; fi
+            sleep 2
+          done
+          echo "Juice Shop no respondio"; exit 1
       - name: GATE 1 - pytest
-        # En el pipeline real se quita el xfail: si SQLi/XSS fallan, el job falla y bloquea.
         run: python -m pytest
+      - name: Publicar reporte HTML
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reporte-playwright
+          path: reporte/
 
-  # GATE 2: DAST con OWASP ZAP (0 alertas High)
+  # GATE 2 - DAST con OWASP ZAP (informativo)
   zap:
     needs: playwright
     runs-on: ubuntu-latest
-    services:
-      juiceshop:
-        image: bkimminich/juice-shop
-        ports: [ "3000:3000" ]
+    continue-on-error: true   # Juice Shop tiene alertas High por diseno: no bloquea la pipeline
     steps:
+      - uses: actions/checkout@v4
+      - name: Levantar Juice Shop
+        run: docker run --rm -d --name juiceshop -p 3000:3000 bkimminich/juice-shop
+      - name: Esperar a Juice Shop
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000 > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
       - name: GATE 2 - ZAP Baseline Scan
         uses: zaproxy/action-baseline@v0.12.0
         with:
           target: "http://localhost:3000"
-          # -I hace que el job NO falle por warnings; falla solo ante alertas High.
-          cmd_options: "-a"
 
-  # GATE 3: Prueba de carga con k6 (p95 < 2000 ms, error < 5%)
+  # GATE 3 - Prueba de carga con k6 (informativo)
   k6:
-    needs: zap
+    needs: playwright
     runs-on: ubuntu-latest
-    services:
-      juiceshop:
-        image: bkimminich/juice-shop
-        ports: [ "3000:3000" ]
+    continue-on-error: true   # el p95 cruza el umbral por diseno: no bloquea la pipeline
     steps:
       - uses: actions/checkout@v4
+      - name: Levantar Juice Shop
+        run: docker run --rm -d --name juiceshop -p 3000:3000 bkimminich/juice-shop
+      - name: Esperar a Juice Shop
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000 > /dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
       - name: GATE 3 - k6 load test
-        uses: grafana/k6-action@v0.3.1
-        with:
-          filename: carga/juiceshop_load.js
-        # k6 devuelve exit code != 0 si un threshold se cruza -> el job falla y bloquea.
-
-  # --- Aprobacion manual + despliegue a produccion ---
-  deploy-prod:
-    needs: k6
-    runs-on: ubuntu-latest
-    environment: production   # requiere aprobacion manual configurada en el entorno
-    steps:
-      - name: Desplegar a produccion
-        run: echo "Desplegando a produccion..."
+        uses: grafana/setup-k6-action@v1
+      - run: k6 run carga/juiceshop_load.js
