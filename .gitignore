@@ -1,0 +1,24 @@
+# Entorno virtual de Python (se recrea con requirements.txt)
+venv/
+.venv/
+
+# Cachés y bytecode de Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Artefactos regenerables de las pruebas
+test-results/
+reporte/
+
+# Sistema operativo / editor
+Thumbs.db
+.DS_Store
+.vscode/
+
+# Archivos temporales de Office (bloqueo cuando el .docx está abierto)
+~$*
+
+# Claves TLS que k6 puede volcar si SSLKEYLOGFILE está definido
+*.keylog
+sslkeys*.log
